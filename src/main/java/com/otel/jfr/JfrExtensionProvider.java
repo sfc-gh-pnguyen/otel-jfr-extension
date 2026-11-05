@@ -77,6 +77,9 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
   static final String PROP_AGGREGATE_TRACES = "otel.instrumentation.jfr.aggregate.traces";
   static final String PROP_AGGREGATE_MAX_TRACE_SPANS =
       "otel.instrumentation.jfr.aggregate.max-trace-spans";
+  static final String PROP_AGGREGATE_WINDOW_MS = "otel.instrumentation.jfr.aggregate.window-ms";
+  static final String PROP_AGGREGATE_MERGE_THREADS =
+      "otel.instrumentation.jfr.aggregate.merge-threads";
   static final String PROP_SPAN_MAX_PER_SECOND =
       "otel.instrumentation.jfr.span.max-per-second";
   static final String PROP_STACK_SUMMARY = "otel.instrumentation.jfr.stack-summary";
@@ -130,6 +133,10 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
     final boolean aggregateEnabled;
     final boolean aggregateTracesEnabled;
     final long aggregateMaxTraceSpans;
+    /** Aggregate mode: samples merged per emitted tree; 0 = profile.flush-interval-ms. */
+    final long aggregateWindowMs;
+    /** Aggregate mode: emit one all-threads tree per window instead of one per thread. */
+    final boolean aggregateMergeThreads;
 
     JfrSettings(
         boolean executionSampleEnabled,
@@ -153,7 +160,9 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
         long spanMaxPerSecond,
         boolean aggregateEnabled,
         boolean aggregateTracesEnabled,
-        long aggregateMaxTraceSpans) {
+        long aggregateMaxTraceSpans,
+        long aggregateWindowMs,
+        boolean aggregateMergeThreads) {
       this.executionSampleEnabled = executionSampleEnabled;
       this.samplingPeriodMs = samplingPeriodMs;
       this.profileMode = profileMode;
@@ -176,6 +185,8 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
       this.aggregateEnabled = aggregateEnabled;
       this.aggregateTracesEnabled = aggregateTracesEnabled;
       this.aggregateMaxTraceSpans = aggregateMaxTraceSpans;
+      this.aggregateWindowMs = aggregateWindowMs;
+      this.aggregateMergeThreads = aggregateMergeThreads;
     }
   }
 

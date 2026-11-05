@@ -149,6 +149,8 @@ e.g. `OTEL_INSTRUMENTATION_JFR_ENABLED`).
 | `otel.instrumentation.jfr.aggregate` | `false` | **Aggregation mode.** Instead of one trace per execution sample, buffer samples per thread for each flush window (`profile.flush-interval-ms`, default 10s) and emit one merged, weighted call tree: `jfr.flame.node` log records (`thread \| frame \| parent_frame \| value`). Replaces span mode; ignored when `profile=true`. See [Aggregation mode](#aggregation-mode-aggregate). |
 | `otel.instrumentation.jfr.aggregate.traces` | `true` | Aggregate mode only: also emit one merged `jfr.flame: <thread>` trace per thread per window, span width proportional to sample count, so Trace Explorer's flame chart draws the aggregated flame graph. |
 | `otel.instrumentation.jfr.aggregate.max-trace-spans` | `1000` | Aggregate mode only: cap on merged-trace spans per flush window (heaviest branches first; the node logs are not capped by this). |
+| `otel.instrumentation.jfr.aggregate.window-ms` | `0` | Aggregate mode only: how many ms of samples are merged into each emitted tree (e.g. `300000` = 5-minute windows). `0` = one window per `profile.flush-interval-ms`. Does not change the flush cadence of profiles or stack summaries. |
+| `otel.instrumentation.jfr.aggregate.merge-threads` | `false` | Aggregate mode only: emit one `jfr.flame: all threads` trace per window with each thread as a child of the root, instead of one trace per thread. Node logs are unchanged. |
 | `otel.instrumentation.jfr.stack-summary` | `true` | Also aggregate execution samples into folded-stack log records (flame-graph input) and a `jfr.jvm.execution_sample.count` leaf-method counter, flushed every `profile.flush-interval-ms`. |
 
 ### Volume tiers — `profiling-level`

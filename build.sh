@@ -42,19 +42,18 @@ LIBS_DIR="libs"
 BUILD_DIR="build/classes"
 
 # --- Versioning -----------------------------------------------------------
-# Base version (override with VERSION=x.y.z). Each successful build bumps a
-# zero-padded, monotonically increasing build number persisted in
-# .build-number, producing artifacts like otel-jfr-extension-0.0.1-001.jar.
+# Base major.minor (override with VERSION=x.y). Each successful build bumps a
+# monotonically increasing build number persisted in .build-number, which is
+# used as the patch component: otel-jfr-extension-0.0.12.jar, -0.0.13.jar, ...
 # A stable, unversioned otel-jfr-extension.jar copy is also written so the
 # -Dotel.javaagent.extensions=... path documented in the README stays valid.
-VERSION="${VERSION:-0.0.1}"
+VERSION="${VERSION:-0.0}"
 ARTIFACT_BASE="otel-jfr-extension"
 BUILD_NUMBER_FILE=".build-number"
 
 prev_build="$([[ -f "${BUILD_NUMBER_FILE}" ]] && cat "${BUILD_NUMBER_FILE}" || echo 0)"
 BUILD_NUMBER="$((prev_build + 1))"
-BUILD_LABEL="$(printf '%03d' "${BUILD_NUMBER}")"
-FULL_VERSION="${VERSION}-${BUILD_LABEL}"
+FULL_VERSION="${VERSION}.${BUILD_NUMBER}"
 
 OUT_JAR="${ARTIFACT_BASE}-${FULL_VERSION}.jar"
 STABLE_JAR="${ARTIFACT_BASE}.jar"

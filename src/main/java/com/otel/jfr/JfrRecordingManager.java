@@ -92,7 +92,9 @@ final class JfrRecordingManager {
               Math.max(settings.flushIntervalMs, 1000L),
               settings.samplingPeriodMs,
               settings.aggregateTracesEnabled,
-              settings.aggregateMaxTraceSpans);
+              settings.aggregateMaxTraceSpans,
+              settings.aggregateWindowMs,
+              settings.aggregateMergeThreads);
     }
     if (profileMode) {
       profileMapper = new JfrProfileMapper(settings.samplingPeriodMs, resource);
@@ -274,11 +276,15 @@ final class JfrRecordingManager {
   }
 
   private void flushAll() {
+    flushAll(false);
+  }
+
+  private void flushAll(boolean force) {
     flushProfiles();
     JfrFlameAggregator agg = flameAggregator;
     if (agg != null) {
       try {
-        agg.flush();
+        agg.flush(force);
       } catch (RuntimeException | Error e) {
         logger.log(Level.WARNING, "otel-jfr-extension: flame aggregate flush failed", e);
       }
@@ -312,7 +318,7 @@ final class JfrRecordingManager {
   void stop() {
     ScheduledExecutorService exec = this.flushExecutor;
     if (exec != null) {
-      flushAll(); // final drain
+      flushAll(true); // final drain, including a partial aggregate window
       exec.shutdown();
     }
     RecordingStream rs = this.stream;

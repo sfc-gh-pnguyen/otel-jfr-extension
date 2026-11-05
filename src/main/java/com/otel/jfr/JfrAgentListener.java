@@ -78,7 +78,9 @@ public class JfrAgentListener implements AgentListener {
               Math.max(0L, getLong(config, JfrExtensionProvider.PROP_SPAN_MAX_PER_SECOND, 1000L)),
               getBoolean(config, JfrExtensionProvider.PROP_AGGREGATE, false),
               getBoolean(config, JfrExtensionProvider.PROP_AGGREGATE_TRACES, true),
-              Math.max(0L, getLong(config, JfrExtensionProvider.PROP_AGGREGATE_MAX_TRACE_SPANS, 1000L)));
+              Math.max(0L, getLong(config, JfrExtensionProvider.PROP_AGGREGATE_MAX_TRACE_SPANS, 1000L)),
+              Math.max(0L, getLong(config, JfrExtensionProvider.PROP_AGGREGATE_WINDOW_MS, 0L)),
+              getBoolean(config, JfrExtensionProvider.PROP_AGGREGATE_MERGE_THREADS, false));
 
       logger.info(
           "otel-jfr-extension: enabled (level="

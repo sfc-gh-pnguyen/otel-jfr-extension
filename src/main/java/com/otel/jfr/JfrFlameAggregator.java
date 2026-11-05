@@ -71,8 +71,13 @@ final class JfrFlameAggregator {
   private final boolean tracesEnabled;
   private final long maxTraceSpans;
   private final long samplingPeriodMs;
+  /** Window length reported on records (jfr.interval.ms) and used to gate flushes. */
   private final long intervalMs;
+  private final boolean mergeThreads;
   private final ThreadNameNormalizer normalizer;
+
+  /** How often flush() is called by the recording manager. */
+  private final long flushTickMs;
 
   private final Object lock = new Object();
   private Map<String, Node> roots = new HashMap<>();
@@ -86,7 +91,9 @@ final class JfrFlameAggregator {
       long intervalMs,
       long samplingPeriodMs,
       boolean tracesEnabled,
-      long maxTraceSpans) {
+      long maxTraceSpans,
+      long windowMs,
+      boolean mergeThreads) {
     Logger lg = null;
     try {
       lg = openTelemetry.getLogsBridge().get("com.otel.jfr");
@@ -101,7 +108,10 @@ final class JfrFlameAggregator {
     this.tracesEnabled = tracesEnabled;
     this.maxTraceSpans = Math.max(0L, maxTraceSpans);
     this.samplingPeriodMs = Math.max(1L, samplingPeriodMs);
-    this.intervalMs = intervalMs;
+    // windowMs <= 0 means one window per flush tick (the previous behaviour).
+    this.intervalMs = windowMs > 0 ? Math.max(windowMs, intervalMs) : intervalMs;
+    this.flushTickMs = intervalMs;
+    this.mergeThreads = mergeThreads;
     this.normalizer = normalizeThreadNames ? new ThreadNameNormalizer() : null;
   }
 
@@ -146,11 +156,24 @@ final class JfrFlameAggregator {
     }
   }
 
-  /** Emits and resets the current window's trees. */
+  /** Emits and resets the current window's trees once the window has elapsed. */
   void flush() {
+    flush(false);
+  }
+
+  /**
+   * Emits and resets the current window's trees. Without {@code force}, a tick that
+   * arrives before the aggregation window has elapsed is a no-op, so samples keep
+   * accumulating (half a tick of slack absorbs scheduler jitter).
+   */
+  void flush(boolean force) {
     Map<String, Node> snapshot;
     Instant start;
     synchronized (lock) {
+      long elapsedMs = Instant.now().toEpochMilli() - windowStart.toEpochMilli();
+      if (!force && elapsedMs + flushTickMs / 2 < intervalMs) {
+        return;
+      }
       snapshot = roots;
       start = windowStart;
       roots = new HashMap<>();
@@ -167,9 +190,12 @@ final class JfrFlameAggregator {
         for (Node top : sorted(threadRoot)) {
           emitLogs(threadRoot, top, "", "", 0, now);
         }
-        if (tracesEnabled && spanBudget[0] > 0) {
+        if (!mergeThreads && tracesEnabled && spanBudget[0] > 0) {
           emitTrace(threadRoot, start, spanBudget);
         }
+      }
+      if (mergeThreads && tracesEnabled && spanBudget[0] > 0) {
+        emitTrace(mergeAll(snapshot), start, spanBudget);
       }
     } catch (RuntimeException ex) {
       if (!emitErrorReported) {
@@ -230,8 +256,11 @@ final class JfrFlameAggregator {
             .setAttribute(AGGREGATED, true)
             .setAttribute(SYNTHETIC_DURATION, true)
             .startSpan();
-    emitChildren(threadRoot, root, startNanos, threadRoot.value, budget);
+    // End parents before emitting children: widths are known up front, and the
+    // batch span processor queues spans in end order. Ending the root last let a
+    // full queue drop it, orphaning the whole tree ("missing span" in the UI).
     root.end(startNanos + width(threadRoot.value), TimeUnit.NANOSECONDS);
+    emitChildren(threadRoot, root, startNanos, threadRoot.value, budget);
   }
 
   private void emitChildren(Node node, Span parentSpan, long offsetNanos, long total, long[] budget) {
@@ -256,10 +285,20 @@ final class JfrFlameAggregator {
               .setAttribute(AGGREGATED, true)
               .setAttribute(SYNTHETIC_DURATION, true)
               .startSpan();
-      emitChildren(child, span, cursor, total, budget);
+      long childStart = cursor;
       cursor += width(child.value);
       span.end(cursor, TimeUnit.NANOSECONDS);
+      emitChildren(child, span, childStart, total, budget);
     }
+  }
+
+  private static Node mergeAll(Map<String, Node> threadRoots) {
+    Node all = new Node("all threads", null, "all");
+    for (Map.Entry<String, Node> e : threadRoots.entrySet()) {
+      all.children.put(e.getKey(), e.getValue());
+      all.value += e.getValue().value;
+    }
+    return all;
   }
 
   private long width(long samples) {
