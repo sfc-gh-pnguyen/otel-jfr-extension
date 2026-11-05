@@ -79,16 +79,25 @@ which silently breaks the launch.
 ```powershell
 java `
   "-javaagent:C:\path\to\opentelemetry-javaagent.jar" `
-  "-Dotel.javaagent.extensions=C:\path\to\otel-jfr-extension.jar" `
   "-Dotel.service.name=APP-12345 | Spring Boot | DEV" `
   "-Dotel.resource.attributes=deployment.environment.name=localhost,service.namespace=macbook-pro,service.version=0.0.1" `
   "-Dotel.java.disabled.resource.providers=io.opentelemetry.instrumentation.resources.ProcessResourceProvider" `
+  "-Dotel.javaagent.extensions=C:\path\to\otel-jfr-extension.jar" `
   "-Dotel.instrumentation.jfr.enabled=true" `
-  "-Dotel.exporter.otlp.protocol=http/protobuf" `
+  "-Dotel.instrumentation.jfr.profiling-level=full" `
+  "-Dotel.instrumentation.jfr.aggregate=true" `
+  "-Dotel.instrumentation.jfr.aggregate.window-ms=300000" `
+  "-Dotel.instrumentation.jfr.aggregate.merge-threads=true" `
+  "-Dotel.instrumentation.jfr.aggregate.max-trace-spans=5000" `
+  "-Dotel.exporter.otlp.traces.protocol=http/protobuf" `
+  "-Dotel.exporter.otlp.metrics.protocol=http/protobuf" `
+  "-Dotel.exporter.otlp.logs.protocol=http/protobuf" `
   "-Dotel.exporter.otlp.traces.endpoint=https://1234567890.otlp.example.com/v1/traces" `
   "-Dotel.exporter.otlp.metrics.endpoint=https://1234567890.otlp.example.com/v1/metrics" `
   "-Dotel.exporter.otlp.logs.endpoint=https://1234567890.otlp.example.com/v1/logs" `
-  "-Dotel.exporter.otlp.headers=Authorization=Bearer <token>" `
+  "-Dotel.exporter.otlp.traces.headers=Authorization=Bearer ${TOKEN},x-observe-target-package=Tracing" `
+  "-Dotel.exporter.otlp.metrics.headers=Authorization=Bearer ${TOKEN}>,x-observe-target-package=Metrics" `
+  "-Dotel.exporter.otlp.logs.headers=Authorization=Bearer ${TOKEN},x-observe-target-package=Host Explorer" `
   "-jar" "test.jar"
 ```
 
