@@ -6,7 +6,9 @@ import io.opentelemetry.proto.common.v1.InstrumentationScope;
 import io.opentelemetry.proto.profiles.v1development.Function;
 import io.opentelemetry.proto.profiles.v1development.KeyValueAndUnit;
 import io.opentelemetry.proto.profiles.v1development.Line;
+import io.opentelemetry.proto.profiles.v1development.Link;
 import io.opentelemetry.proto.profiles.v1development.Location;
+import io.opentelemetry.proto.profiles.v1development.Mapping;
 import io.opentelemetry.proto.profiles.v1development.Profile;
 import io.opentelemetry.proto.profiles.v1development.ProfilesDictionary;
 import io.opentelemetry.proto.profiles.v1development.ResourceProfiles;
@@ -35,6 +37,10 @@ import jdk.jfr.consumer.RecordedThread;
  * single {@link ProfilesDictionary} shared at the request level; each
  * {@link Sample} references a {@link Stack} by index and carries occurrence
  * counts. This mapper interns everything and de-duplicates identical stacks.
+ *
+ * <p>Every dictionary table reserves index 0 for an empty placeholder (the
+ * string table for ""), as the format requires: consumers treat index 0 as
+ * "unset" and drop whatever is stored there, so real entries start at 1.
  *
  * <p>Sample type is {@code samples/count}; period type is {@code cpu/nanoseconds}
  * with the configured sampling period. This is a minimal but well-formed CPU
@@ -75,7 +81,7 @@ final class JfrProfileMapper {
   JfrProfileMapper(long samplingPeriodMs, io.opentelemetry.proto.resource.v1.Resource protoResource) {
     this.samplingPeriodNanos = Math.max(samplingPeriodMs, 1L) * 1_000_000L;
     this.protoResource = protoResource;
-    intern(""); // string table index 0 must be the empty string
+    seedPlaceholders();
   }
 
   synchronized void onExecutionSample(RecordedEvent event) {
@@ -147,6 +153,8 @@ final class JfrProfileMapper {
 
     ProfilesDictionary dictionary =
         ProfilesDictionary.newBuilder()
+            .addMappingTable(Mapping.getDefaultInstance())
+            .addLinkTable(Link.getDefaultInstance())
             .addAllStringTable(stringTable.keySet())
             .addAllFunctionTable(functions)
             .addAllLocationTable(locations)
@@ -187,7 +195,16 @@ final class JfrProfileMapper {
     sampleCounts.clear();
     sampleRefs.clear();
     windowStartNanos = 0L;
-    intern(""); // re-seed empty string at index 0
+    seedPlaceholders();
+  }
+
+  /** Index 0 of every table is the empty placeholder; real entries start at 1. */
+  private void seedPlaceholders() {
+    intern("");
+    functions.add(Function.getDefaultInstance());
+    locations.add(Location.getDefaultInstance());
+    stacks.add(Stack.getDefaultInstance());
+    attributes.add(KeyValueAndUnit.getDefaultInstance());
   }
 
   // ---- interning helpers ----
@@ -203,33 +220,29 @@ final class JfrProfileMapper {
     return next;
   }
 
-  private int functionIndex(String className, String methodName) {
-    String key = className + "\u0000" + methodName;
+  private int functionIndex(String className, String methodName, String descriptor) {
+    String key = className + "\u0000" + methodName + "\u0000" + descriptor;
     Integer idx = functionTable.get(key);
     if (idx != null) {
       return idx;
     }
     int next = functions.size();
-    functions.add(Function.newBuilder().setNameStrindex(intern(className + "." + methodName)).build());
+    // name = Class.method; system_name carries the full signature so overloads stay apart.
+    functions.add(
+        Function.newBuilder()
+            .setNameStrindex(intern(className + "." + methodName))
+            .setSystemNameStrindex(intern(className + "." + methodName + descriptor))
+            .build());
     functionTable.put(key, next);
     return next;
   }
 
   private int locationIndex(RecordedFrame frame) {
-    String className = "unknown";
-    String methodName = "unknown";
     RecordedMethod method = frame.getMethod();
-    if (method != null) {
-      RecordedClass type = method.getType();
-      if (type != null && type.getName() != null) {
-        className = type.getName();
-      }
-      if (method.getName() != null) {
-        methodName = method.getName();
-      }
-    }
     int line = frame.getLineNumber();
-    int functionIndex = functionIndex(className, methodName);
+    int functionIndex =
+        functionIndex(
+            JfrFrames.className(method), JfrFrames.methodName(method), JfrFrames.descriptor(method));
 
     String key = functionIndex + ":" + line;
     Integer idx = locationTable.get(key);

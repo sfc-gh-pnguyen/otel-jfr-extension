@@ -75,6 +75,9 @@ final class JfrFlameAggregator {
   private final long intervalMs;
   private final boolean mergeThreads;
   private final ThreadNameNormalizer normalizer;
+  private final JfrFrames.Format frameFormat;
+  /** Paces log/span emission so the SDK batch queues never drop tree nodes. */
+  private final JfrExportPacer pacer;
 
   /** How often flush() is called by the recording manager. */
   private final long flushTickMs;
@@ -93,7 +96,9 @@ final class JfrFlameAggregator {
       boolean tracesEnabled,
       long maxTraceSpans,
       long windowMs,
-      boolean mergeThreads) {
+      boolean mergeThreads,
+      JfrFrames.Format frameFormat,
+      long maxRecordsPerSecond) {
     Logger lg = null;
     try {
       lg = openTelemetry.getLogsBridge().get("com.otel.jfr");
@@ -113,6 +118,8 @@ final class JfrFlameAggregator {
     this.flushTickMs = intervalMs;
     this.mergeThreads = mergeThreads;
     this.normalizer = normalizeThreadNames ? new ThreadNameNormalizer() : null;
+    this.frameFormat = frameFormat;
+    this.pacer = new JfrExportPacer(maxRecordsPerSecond);
   }
 
   void onSample(RecordedEvent event) {
@@ -137,23 +144,40 @@ final class JfrFlameAggregator {
         roots.put(rootKey, node);
       }
       node.value++;
+      // A stack JFR cut at its stack depth has lost its outermost callers; hang it
+      // under one synthetic root instead of letting each cut point become a root.
+      if (stackTrace.isTruncated() || frames.size() > MAX_FRAMES) {
+        Node truncated = child(node, JfrFrames.TRUNCATED_ROOT, sampleType);
+        if (truncated != null) {
+          node = truncated;
+          node.value++;
+        }
+      }
       // JFR frames are innermost-first; walk outermost -> leaf.
       for (int i = n - 1; i >= 0; i--) {
-        String name = frameName(frames.get(i));
-        Node child = node.children.get(name);
+        Node child = child(node, frameName(frames.get(i)), sampleType);
         if (child == null) {
-          if (nodeCount >= MAX_NODES_PER_WINDOW) {
-            break; // stop descending; counted as self time of the deepest kept node
-          }
-          child = new Node(name, node, sampleType);
-          node.children.put(name, child);
-          nodeCount++;
+          break; // stop descending; counted as self time of the deepest kept node
         }
         child.value++;
         node = child;
       }
       node.self++;
     }
+  }
+
+  /** Existing or new child; null once the per-window node budget is spent. Caller holds lock. */
+  private Node child(Node node, String name, String sampleType) {
+    Node child = node.children.get(name);
+    if (child == null) {
+      if (nodeCount >= MAX_NODES_PER_WINDOW) {
+        return null;
+      }
+      child = new Node(name, node, sampleType);
+      node.children.put(name, child);
+      nodeCount++;
+    }
+    return child;
   }
 
   /** Emits and resets the current window's trees once the window has elapsed. */
@@ -185,6 +209,9 @@ final class JfrFlameAggregator {
     }
     Instant now = Instant.now();
     long[] spanBudget = {maxTraceSpans};
+    // The final drain at shutdown is not paced: it must not hold up JVM exit.
+    paced = !force;
+    pacer.reset();
     try {
       for (Node threadRoot : snapshot.values()) {
         for (Node top : sorted(threadRoot)) {
@@ -229,6 +256,7 @@ final class JfrFlameAggregator {
           .setAttribute(TOTAL, threadRoot.value)
           .setAttribute(INTERVAL_MS, intervalMs)
           .emit();
+      tick();
     }
     for (Node child : node.children.values()) {
       emitLogs(threadRoot, child, node.name, path, depth + 1, now);
@@ -256,6 +284,7 @@ final class JfrFlameAggregator {
             .setAttribute(AGGREGATED, true)
             .setAttribute(SYNTHETIC_DURATION, true)
             .startSpan();
+    tick();
     // End parents before emitting children: widths are known up front, and the
     // batch span processor queues spans in end order. Ending the root last let a
     // full queue drop it, orphaning the whole tree ("missing span" in the UI).
@@ -288,6 +317,7 @@ final class JfrFlameAggregator {
       long childStart = cursor;
       cursor += width(child.value);
       span.end(cursor, TimeUnit.NANOSECONDS);
+      tick();
       emitChildren(child, span, childStart, total, budget);
     }
   }
@@ -305,6 +335,15 @@ final class JfrFlameAggregator {
     return TimeUnit.MILLISECONDS.toNanos(samples * samplingPeriodMs);
   }
 
+  /** Whether the current flush is paced (false for the final shutdown drain). */
+  private boolean paced = true;
+
+  private void tick() {
+    if (paced) {
+      pacer.tick();
+    }
+  }
+
   private static List<Node> sorted(Node node) {
     List<Node> list = new ArrayList<>(node.children.values());
     list.sort((a, b) -> Long.compare(b.value, a.value));
@@ -315,13 +354,8 @@ final class JfrFlameAggregator {
     return TimeUnit.SECONDS.toNanos(i.getEpochSecond()) + i.getNano();
   }
 
-  private static String frameName(RecordedFrame frame) {
-    RecordedMethod method = frame.getMethod();
-    if (method == null) {
-      return "unknown";
-    }
-    String type = method.getType() != null ? method.getType().getName() : "unknown";
-    return type + "." + method.getName();
+  private String frameName(RecordedFrame frame) {
+    return JfrFrames.name(frame, frameFormat);
   }
 
   private String threadName(RecordedEvent event) {

@@ -161,6 +161,22 @@ e.g. `OTEL_INSTRUMENTATION_JFR_ENABLED`).
 | `otel.instrumentation.jfr.aggregate.window-ms` | `0` | Aggregate mode only: how many ms of samples are merged into each emitted tree (e.g. `300000` = 5-minute windows). `0` = one window per `profile.flush-interval-ms`. Does not change the flush cadence of profiles or stack summaries. |
 | `otel.instrumentation.jfr.aggregate.merge-threads` | `false` | Aggregate mode only: emit one `jfr.flame: all threads` trace per window with each thread as a child of the root, instead of one trace per thread. Node logs are unchanged. |
 | `otel.instrumentation.jfr.stack-summary` | `true` | Also aggregate execution samples into folded-stack log records (flame-graph input) and a `jfr.jvm.execution_sample.count` leaf-method counter, flushed every `profile.flush-interval-ms`. |
+| `otel.instrumentation.jfr.frame-format` | `method` | Frame identity in flame nodes and folded stacks: `method` (`Class.method`), `line` (`Class.method:123`, one node per call site) or `signature` (`Class.method(Ljava/lang/String;)V:123`). Finer formats produce more nodes. Profiles always carry the line and, in the function's system name, the signature. |
+| `otel.instrumentation.jfr.export.max-records-per-second` | `1000` | Pace of flame-node / folded-stack log records and merged-trace spans per flush. The SDK batch queues hold 2048 items and drop the rest, which used to leave holes in the flame tree. `0` = unpaced. |
+| `otel.instrumentation.jfr.socket-threshold-ms` | `10` | Minimum `jdk.SocketRead` / `jdk.SocketWrite` duration recorded, so the socket metrics describe slow I/O only. `0` = every call. |
+| `otel.instrumentation.jfr.event-logs` | `true` | Emit slow JIT compilations (`jfr.jvm.jit.compilation`, with the compiled method) and slow monitor waits / contended enters (`jfr.jvm.monitor.wait` / `.enter`, with the stack trace) as log records. |
+| `otel.instrumentation.jfr.lock-event-threshold-ms` | `20` | Minimum monitor wait / enter duration logged with a stack trace (the duration histograms still use `lock-threshold-ms`). |
+| `otel.instrumentation.jfr.lock-event-max-per-second` | `50` | Cap on monitor log records per second; `0` = no cap. |
+| `otel.instrumentation.jfr.allocation-sample` | *(on for `standard`)* | When the TLAB allocation events are off, record allocation per thread from the throttled `jdk.ObjectAllocationSample` (JDK 16+) into `jfr.jvm.memory.allocation` with `jvm.jfr.allocation.location=sampled`. |
+| `otel.instrumentation.jfr.allocation-sample-throttle` | `150/s` | JFR throttle for `jdk.ObjectAllocationSample`. |
+| `otel.instrumentation.jfr.jvm-arguments` | `false` | Add `jvm.arguments` and `jvm.flags` to the `jfr.jvm.information` record. The value of any `key=value` whose key looks secret (key, token, secret, password, auth, header, ...) is replaced by `<redacted>`, including the rest of a value that contains spaces. |
+
+> **Stack depth.** JFR keeps 64 frames per stack by default. Deeper stacks
+> (typical in Spring and app servers) lose their outermost callers; flame nodes
+> and folded stacks put such samples under a `[truncated stack]` root instead of
+> making every cut point a separate root. Raise the JVM's limit with
+> `-XX:FlightRecorderOptions:stackdepth=256` (costs a little more per sample);
+> the extension keeps at most 64 frames either way.
 
 ### Volume tiers — `profiling-level`
 
@@ -173,7 +189,8 @@ default when the property is omitted.
 | Metric period | 1s | 2s | 5s | — |
 | Per-thread metrics (ThreadCPULoad, ThreadAllocationStatistics) | on | on | **off** | off |
 | Allocation events (TLAB — highest volume) | on | **off** | off | off |
-| Socket read/write events | on | on | **off** | off |
+| Allocation sample (throttled `jdk.ObjectAllocationSample`) | — | on | off | off |
+| Socket read/write events (≥ `socket-threshold-ms`) | on | on | **off** | off |
 | Native method samples | on | **off** | off | off |
 | Execution samples (spans/profiles) | on | on | on | off |
 | Sampling period | 10ms | 20ms | 50ms | — |
@@ -450,15 +467,15 @@ JVM dashboards, drop the `jfr.` prefix in `JfrMetricMapper`.)
 | `jfr.system.cpu.utilization` (`cpu.mode=total`) | `1` | `jdk.CPULoad` |
 | `jfr.jvm.thread.cpu.utilization` | `1` | `jdk.ThreadCPULoad` |
 | `jfr.jvm.thread.context_switch.rate` | `{switch}/s` | `jdk.ThreadContextSwitchRate` |
-| `jfr.jvm.thread.memory.allocated` | `By` | `jdk.ThreadAllocationStatistics` |
-| `jfr.jvm.memory.used` / `jfr.jvm.memory.committed` / `jfr.jvm.memory.limit` | `By` | `jdk.GCHeapSummary`, `jdk.MetaspaceSummary` |
+| `jfr.jvm.thread.memory.allocated` (`thread.name`, `jvm.jfr.thread.os_name`) | `By` | `jdk.ThreadAllocationStatistics` |
+| `jfr.jvm.memory.used` / `jfr.jvm.memory.committed` / `jfr.jvm.memory.limit` (metaspace pools also carry `jvm.jfr.gc.when=before_gc\|after_gc`) | `By` | `jdk.GCHeapSummary`, `jdk.MetaspaceSummary` |
 | `jfr.jvm.gc.duration` (`jvm.gc.generation=minor\|major` on `jdk.GarbageCollection`) | `s` | `jdk.GarbageCollection`, `jdk.G1GarbageCollection` |
 | `jfr.jvm.gc.heap_transition.duration` | `s` | `jdk.GCHeapSummary` (Before/After GC pair) |
 | `jfr.jvm.gc.allocation_requiring_gc.size` | `By` | `jdk.AllocationRequiringGC` |
 | `jfr.jvm.gc.longest_pause` | `s` | `jdk.GarbageCollection` |
-| `jfr.jvm.memory.allocation` (`jvm.jfr.allocation.location=in_new_tlab\|outside_tlab`) | `By` | `jdk.ObjectAllocationInNewTLAB`, `jdk.ObjectAllocationOutsideTLAB` |
-| `jfr.jvm.socket.read.bytes` / `jfr.jvm.socket.read.duration` | `By` / `s` | `jdk.SocketRead` |
-| `jfr.jvm.socket.write.bytes` / `jfr.jvm.socket.write.duration` | `By` / `s` | `jdk.SocketWrite` |
+| `jfr.jvm.memory.allocation` (`jvm.jfr.allocation.location=in_new_tlab\|outside_tlab\|sampled`) | `By` | `jdk.ObjectAllocationInNewTLAB`, `jdk.ObjectAllocationOutsideTLAB` (`full`), `jdk.ObjectAllocationSample` weight (`standard`) |
+| `jfr.jvm.socket.read.bytes` / `jfr.jvm.socket.read.duration` | `By` / `s` | `jdk.SocketRead` (≥ `socket-threshold-ms`) |
+| `jfr.jvm.socket.write.bytes` / `jfr.jvm.socket.write.duration` | `By` / `s` | `jdk.SocketWrite` (≥ `socket-threshold-ms`) |
 | `jfr.jvm.monitor.wait.duration` (`jvm.jfr.monitor.class`, `jvm.jfr.monitor.timed_out`) | `s` | `jdk.JavaMonitorWait` |
 | `jfr.jvm.monitor.enter.duration` (`jvm.jfr.monitor.class`) | `s` | `jdk.JavaMonitorEnter` |
 | `jfr.jvm.jit.compilation.duration` (`jvm.jit.compiler`, `jvm.jit.compile_level`, `jvm.jit.succeeded`) | `s` | `jdk.Compilation` |
@@ -479,10 +496,22 @@ histograms use 64 B … 256 MB boundaries, so percentiles are meaningful.
 Per-thread metrics carry `thread.name`, normalized by default (see
 `thread-name-normalize`).
 
-**Logs** - one `event.name=jfr.jvm.information` record per JVM (JVM name,
-version, start time, pid; command-line arguments are deliberately omitted since
-`-D` flags carry secrets), plus `event.name=jfr.jvm.system_property` records
-when `system-properties=true`.
+**Logs** - one `event.name=jfr.jvm.information` record per JVM, emitted as soon
+as the recording starts (JVM name, version, start time, pid; with
+`jvm-arguments=true` also `jvm.arguments` and `jvm.flags`, secrets redacted),
+plus `event.name=jfr.jvm.system_property` records when `system-properties=true`.
+
+**Event logs** (`event-logs=true`, default):
+
+- `jfr.jvm.jit.compilation` - one record per compilation ≥ `jit-threshold-ms`:
+  `jvm.jit.method` (`Class.method(descriptor)`), `jvm.jit.compiler`,
+  `jvm.jit.compile_level`, `jvm.jit.succeeded`, `jvm.jit.osr`,
+  `jvm.jit.code_size`, `jfr.duration.s`.
+- `jfr.jvm.monitor.wait` / `jfr.jvm.monitor.enter` - one record per wait /
+  contended enter ≥ `lock-event-threshold-ms`: body = the thread's stack trace,
+  `jvm.jfr.monitor.class`, `jfr.stack.top` (innermost frame with line),
+  `jfr.stack.depth`, `jfr.thread.name`, `jfr.duration.s`, and for waits
+  `jvm.jfr.monitor.timed_out`.
 
 **Folded stacks** (`stack-summary=true`, default) - one log record per distinct
 stack per flush interval with `event.name=jfr.stack.summary`, body and
@@ -517,6 +546,8 @@ trace per thread per window (`jfr.aggregated=true`).
 **Profiles** (profile mode) - function/symbol names are **not** prefixed: the
 profiles signal is emitted only by this extension (the agent produces none), so
 there is nothing to disambiguate, and a prefix would corrupt flamegraph symbols.
+Index 0 of every dictionary table (string, function, location, stack,
+attribute, mapping, link) is the empty placeholder the format requires.
 
 ## Alternative build (Gradle)
 

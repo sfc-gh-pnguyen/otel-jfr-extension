@@ -56,6 +56,10 @@ final class JfrMetricMapper {
       AttributeKey.booleanKey("jvm.jit.succeeded");
   private static final AttributeKey<String> VALUE_BASED_CLASS =
       AttributeKey.stringKey("jvm.jfr.value_based_class");
+  private static final AttributeKey<String> THREAD_OS_NAME =
+      AttributeKey.stringKey("jvm.jfr.thread.os_name");
+  /** Which heap/metaspace summary of a collection a gauge value comes from. */
+  private static final AttributeKey<String> GC_WHEN = AttributeKey.stringKey("jvm.jfr.gc.when");
 
   /**
    * Collectors whose jdk.GarbageCollection events are young/minor collections.
@@ -327,10 +331,14 @@ final class JfrMetricMapper {
   void onThreadAllocation(RecordedEvent event) {
     if (event.hasField("allocated")) {
       RecordedThread measured = event.hasField("thread") ? event.getThread("thread") : null;
+      RecordedThread thread = measured != null ? measured : event.getThread();
+      String osName = thread != null && thread.getOSName() != null ? thread.getOSName() : "unknown";
+      if (threadNameNormalizer != null) {
+        osName = threadNameNormalizer.normalize(osName);
+      }
       threadMemoryAllocated.set(
           event.getLong("allocated"),
-          Attributes.of(
-              THREAD_NAME, measured != null ? threadName(measured) : threadName(event)));
+          Attributes.of(THREAD_NAME, threadName(thread), THREAD_OS_NAME, osName));
     }
   }
 
@@ -364,9 +372,19 @@ final class JfrMetricMapper {
 
   // ---- jdk.MetaspaceSummary ----
   void onMetaspaceSummary(RecordedEvent event) {
-    recordMetaspacePool(event, "metaspace", "Metaspace");
-    recordMetaspacePool(event, "classSpace", "Compressed Class Space");
-    recordMetaspacePool(event, "dataSpace", "Metaspace Data");
+    String when = gcWhen(event);
+    recordMetaspacePool(event, "metaspace", "Metaspace", when);
+    recordMetaspacePool(event, "classSpace", "Compressed Class Space", when);
+    recordMetaspacePool(event, "dataSpace", "Metaspace Data", when);
+  }
+
+  /** "Before GC" / "After GC" -> before_gc / after_gc; "unknown" when absent. */
+  private static String gcWhen(RecordedEvent event) {
+    if (!event.hasField("when")) {
+      return "unknown";
+    }
+    String when = event.getString("when");
+    return when != null ? when.trim().toLowerCase(java.util.Locale.ROOT).replace(' ', '_') : "unknown";
   }
 
   /** Pairs Before/After GC summaries by gcId into a collection duration. */
@@ -393,7 +411,7 @@ final class JfrMetricMapper {
     }
   }
 
-  private void recordMetaspacePool(RecordedEvent event, String field, String poolName) {
+  private void recordMetaspacePool(RecordedEvent event, String field, String poolName, String when) {
     if (!event.hasField(field)) {
       return;
     }
@@ -403,7 +421,8 @@ final class JfrMetricMapper {
     }
     jdk.jfr.consumer.RecordedObject pool = (jdk.jfr.consumer.RecordedObject) value;
     Attributes attrs =
-        Attributes.of(JVM_MEMORY_TYPE, "non_heap", JVM_MEMORY_POOL_NAME, poolName);
+        Attributes.of(
+            JVM_MEMORY_TYPE, "non_heap", JVM_MEMORY_POOL_NAME, poolName, GC_WHEN, when);
     if (pool.hasField("used")) {
       memoryUsed.set(pool.getLong("used"), attrs);
     }
@@ -444,6 +463,14 @@ final class JfrMetricMapper {
 
   void onAllocationOutsideTlab(RecordedEvent event) {
     recordAllocation(event, "outside_tlab", "allocationSize");
+  }
+
+  // ---- jdk.ObjectAllocationSample (JDK 16+, throttled) ----
+  // Used when the per-allocation TLAB events are off (profiling-level=standard):
+  // each sample's weight is the bytes allocated by that thread since its last
+  // sample, so summing weights per thread estimates allocation per thread.
+  void onObjectAllocationSample(RecordedEvent event) {
+    recordAllocation(event, "sampled", "weight");
   }
 
   private void recordAllocation(RecordedEvent event, String location, String sizeField) {

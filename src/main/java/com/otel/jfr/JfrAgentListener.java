@@ -80,7 +80,22 @@ public class JfrAgentListener implements AgentListener {
               getBoolean(config, JfrExtensionProvider.PROP_AGGREGATE_TRACES, true),
               Math.max(0L, getLong(config, JfrExtensionProvider.PROP_AGGREGATE_MAX_TRACE_SPANS, 1000L)),
               Math.max(0L, getLong(config, JfrExtensionProvider.PROP_AGGREGATE_WINDOW_MS, 0L)),
-              getBoolean(config, JfrExtensionProvider.PROP_AGGREGATE_MERGE_THREADS, false));
+              getBoolean(config, JfrExtensionProvider.PROP_AGGREGATE_MERGE_THREADS, false),
+              JfrFrames.Format.fromString(getString(config, JfrExtensionProvider.PROP_FRAME_FORMAT)),
+              Math.max(0L, getLong(config, JfrExtensionProvider.PROP_EXPORT_MAX_PER_SECOND, 1000L)),
+              Math.max(0L, getLong(config, JfrExtensionProvider.PROP_SOCKET_THRESHOLD_MS, 10L)),
+              getBoolean(config, JfrExtensionProvider.PROP_EVENT_LOGS, true),
+              Math.max(0L, getLong(config, JfrExtensionProvider.PROP_LOCK_EVENT_THRESHOLD_MS, 20L)),
+              Math.max(0L, getLong(config, JfrExtensionProvider.PROP_LOCK_EVENT_MAX_PER_SECOND, 50L)),
+              // Throttled sampling fills the per-thread allocation gap when the
+              // per-allocation TLAB events are off (level=standard).
+              level.metricsEnabled
+                  && level.perThreadMetricsEnabled
+                  && !level.allocationEnabled
+                  && getBoolean(config, JfrExtensionProvider.PROP_ALLOCATION_SAMPLE, true),
+              orDefault(
+                  getString(config, JfrExtensionProvider.PROP_ALLOCATION_SAMPLE_THROTTLE), "150/s"),
+              getBoolean(config, JfrExtensionProvider.PROP_JVM_ARGUMENTS, false));
 
       logger.info(
           "otel-jfr-extension: enabled (level="
@@ -216,6 +231,10 @@ public class JfrAgentListener implements AgentListener {
       }
     }
     return null;
+  }
+
+  private static String orDefault(String v, String def) {
+    return v != null && !v.trim().isEmpty() ? v.trim() : def;
   }
 
   private static String getString(ConfigProperties config, String key) {

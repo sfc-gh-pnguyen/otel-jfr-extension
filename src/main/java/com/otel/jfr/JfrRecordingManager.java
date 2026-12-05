@@ -39,6 +39,7 @@ final class JfrRecordingManager {
   private static final String EV_G1_GARBAGE_COLLECTION = "jdk.G1GarbageCollection";
   private static final String EV_ALLOC_IN_NEW_TLAB = "jdk.ObjectAllocationInNewTLAB";
   private static final String EV_ALLOC_OUTSIDE_TLAB = "jdk.ObjectAllocationOutsideTLAB";
+  private static final String EV_ALLOC_SAMPLE = "jdk.ObjectAllocationSample";
   private static final String EV_SOCKET_READ = "jdk.SocketRead";
   private static final String EV_SOCKET_WRITE = "jdk.SocketWrite";
   private static final String EV_ALLOC_REQUIRING_GC = "jdk.AllocationRequiringGC";
@@ -94,7 +95,9 @@ final class JfrRecordingManager {
               settings.aggregateTracesEnabled,
               settings.aggregateMaxTraceSpans,
               settings.aggregateWindowMs,
-              settings.aggregateMergeThreads);
+              settings.aggregateMergeThreads,
+              settings.frameFormat,
+              settings.exportMaxPerSecond);
     }
     if (profileMode) {
       profileMapper = new JfrProfileMapper(settings.samplingPeriodMs, resource);
@@ -130,14 +133,34 @@ final class JfrRecordingManager {
       rs.onEvent(EV_ALLOC_REQUIRING_GC, guard(EV_ALLOC_REQUIRING_GC, metrics::onAllocationRequiringGc));
 
       // Lock contention and JIT: thresholded so only slow events are recorded.
+      // Monitor events carry a stack trace for the event-log records (where the
+      // thread waited); the histograms ignore it.
+      JfrEventLogMapper eventLogs =
+          settings.eventLogsEnabled
+              ? new JfrEventLogMapper(
+                  openTelemetry,
+                  settings.normalizeThreadNames,
+                  settings.lockEventThresholdMs,
+                  settings.lockEventMaxPerSecond)
+              : null;
       Duration lockThreshold = Duration.ofMillis(Math.max(settings.lockThresholdMs, 0L));
-      rs.enable(EV_MONITOR_WAIT).withThreshold(lockThreshold);
-      rs.enable(EV_MONITOR_ENTER).withThreshold(lockThreshold);
+      if (eventLogs != null) {
+        rs.enable(EV_MONITOR_WAIT).withThreshold(lockThreshold).withStackTrace();
+        rs.enable(EV_MONITOR_ENTER).withThreshold(lockThreshold).withStackTrace();
+      } else {
+        rs.enable(EV_MONITOR_WAIT).withThreshold(lockThreshold);
+        rs.enable(EV_MONITOR_ENTER).withThreshold(lockThreshold);
+      }
       rs.onEvent(EV_MONITOR_WAIT, guard(EV_MONITOR_WAIT, metrics::onMonitorWait));
       rs.onEvent(EV_MONITOR_ENTER, guard(EV_MONITOR_ENTER, metrics::onMonitorEnter));
       rs.enable(EV_COMPILATION)
           .withThreshold(Duration.ofMillis(Math.max(settings.jitThresholdMs, 0L)));
       rs.onEvent(EV_COMPILATION, guard(EV_COMPILATION, metrics::onCompilation));
+      if (eventLogs != null) {
+        rs.onEvent(EV_MONITOR_WAIT, guard("jfr.jvm.monitor.wait log", eventLogs::onMonitorWait));
+        rs.onEvent(EV_MONITOR_ENTER, guard("jfr.jvm.monitor.enter log", eventLogs::onMonitorEnter));
+        rs.onEvent(EV_COMPILATION, guard("jfr.jvm.jit.compilation log", eventLogs::onCompilation));
+      }
 
       // Only exists on JDK 16+; enabling an unknown event name is a no-op.
       rs.enable(EV_SYNC_ON_VBC);
@@ -147,12 +170,15 @@ final class JfrRecordingManager {
           EV_SYNC_ON_PRIMITIVE_WRAPPER,
           guard(EV_SYNC_ON_PRIMITIVE_WRAPPER, metrics::onSyncOnValueBasedClass));
 
-      // One-shot JVM context as log records.
-      JfrJvmInfoMapper jvmInfo = new JfrJvmInfoMapper(openTelemetry);
-      rs.enable(EV_JVM_INFORMATION);
+      // One-shot JVM context as log records. A RecordingStream emits these
+      // chunk-periodic events only at the end of a chunk by default, which can be
+      // minutes after start (or never, for a short-lived JVM); beginChunk emits
+      // them as soon as the stream starts.
+      JfrJvmInfoMapper jvmInfo = new JfrJvmInfoMapper(openTelemetry, settings.jvmArgumentsEnabled);
+      rs.enable(EV_JVM_INFORMATION).with("period", "beginChunk");
       rs.onEvent(EV_JVM_INFORMATION, guard(EV_JVM_INFORMATION, jvmInfo::onJvmInformation));
       if (settings.systemPropertiesEnabled) {
-        rs.enable(EV_INITIAL_SYSTEM_PROPERTY);
+        rs.enable(EV_INITIAL_SYSTEM_PROPERTY).with("period", "beginChunk");
         rs.onEvent(
             EV_INITIAL_SYSTEM_PROPERTY,
             guard(EV_INITIAL_SYSTEM_PROPERTY, jvmInfo::onInitialSystemProperty));
@@ -172,13 +198,19 @@ final class JfrRecordingManager {
         rs.enable(EV_ALLOC_OUTSIDE_TLAB).withoutThreshold();
         rs.onEvent(EV_ALLOC_IN_NEW_TLAB, guard(EV_ALLOC_IN_NEW_TLAB, metrics::onAllocationInNewTlab));
         rs.onEvent(EV_ALLOC_OUTSIDE_TLAB, guard(EV_ALLOC_OUTSIDE_TLAB, metrics::onAllocationOutsideTlab));
+      } else if (settings.allocationSampleEnabled) {
+        // Throttled (JDK 16+; unknown name is a no-op on older JDKs): allocation
+        // per thread at a bounded event rate when the TLAB events are off.
+        rs.enable(EV_ALLOC_SAMPLE).with("throttle", settings.allocationSampleThrottle);
+        rs.onEvent(EV_ALLOC_SAMPLE, guard(EV_ALLOC_SAMPLE, metrics::onObjectAllocationSample));
       }
 
-      // Socket I/O: high volume in I/O-heavy apps.
+      // Socket I/O: high volume in I/O-heavy apps; only slow calls are recorded.
       if (settings.socketEnabled) {
-        rs.enable(EV_SOCKET_READ).withoutThreshold();
+        Duration socketThreshold = Duration.ofMillis(settings.socketThresholdMs);
+        rs.enable(EV_SOCKET_READ).withThreshold(socketThreshold);
         rs.onEvent(EV_SOCKET_READ, guard(EV_SOCKET_READ, metrics::onSocketRead));
-        rs.enable(EV_SOCKET_WRITE).withoutThreshold();
+        rs.enable(EV_SOCKET_WRITE).withThreshold(socketThreshold);
         rs.onEvent(EV_SOCKET_WRITE, guard(EV_SOCKET_WRITE, metrics::onSocketWrite));
       }
     }
@@ -196,7 +228,9 @@ final class JfrRecordingManager {
           new JfrStackSummary(
               openTelemetry,
               settings.normalizeThreadNames,
-              Math.max(settings.flushIntervalMs, 1000L));
+              Math.max(settings.flushIntervalMs, 1000L),
+              settings.frameFormat,
+              settings.exportMaxPerSecond);
       stackSummary = summary;
       Consumer<RecordedEvent> primary = sampleHandler;
       // Summary failures must not suppress the primary span/profile output.
@@ -234,6 +268,18 @@ final class JfrRecordingManager {
             + (sampleHandler != null && settings.nativeSampleEnabled)
             + ", stackSummary="
             + (stackSummary != null)
+            + ", frameFormat="
+            + settings.frameFormat.name().toLowerCase(java.util.Locale.ROOT)
+            + ", socketThresholdMs="
+            + settings.socketThresholdMs
+            + ", eventLogs="
+            + settings.eventLogsEnabled
+            + ", allocation="
+            + (settings.allocationEnabled
+                ? "tlab-events"
+                : settings.allocationSampleEnabled
+                    ? "sampled(" + settings.allocationSampleThrottle + ")"
+                    : "off")
             + ")");
   }
 

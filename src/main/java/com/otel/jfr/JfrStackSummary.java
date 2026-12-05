@@ -62,12 +62,19 @@ final class JfrStackSummary {
   private final LongCounter sampleCounter;
   private final ThreadNameNormalizer normalizer;
   private final long intervalMs;
+  private final JfrFrames.Format frameFormat;
+  private final JfrExportPacer pacer;
 
   private volatile Map<StackKey, LongAdder> current = new ConcurrentHashMap<>();
   private final Set<String> knownLeaves = ConcurrentHashMap.newKeySet();
   private volatile boolean emitErrorReported = false;
 
-  JfrStackSummary(OpenTelemetry openTelemetry, boolean normalizeThreadNames, long intervalMs) {
+  JfrStackSummary(
+      OpenTelemetry openTelemetry,
+      boolean normalizeThreadNames,
+      long intervalMs,
+      JfrFrames.Format frameFormat,
+      long maxRecordsPerSecond) {
     Logger lg = null;
     try {
       lg = openTelemetry.getLogsBridge().get("com.otel.jfr");
@@ -90,6 +97,8 @@ final class JfrStackSummary {
             .build();
     this.normalizer = normalizeThreadNames ? new ThreadNameNormalizer() : null;
     this.intervalMs = intervalMs;
+    this.frameFormat = frameFormat;
+    this.pacer = new JfrExportPacer(maxRecordsPerSecond);
   }
 
   void onSample(RecordedEvent event) {
@@ -109,6 +118,10 @@ final class JfrStackSummary {
     // them outermost-first, as flame-graph tooling expects.
     int n = Math.min(frames.size(), MAX_FRAMES);
     StringBuilder folded = new StringBuilder(n * 32);
+    // Truncated stacks lost their outermost callers: fold them under one root.
+    if (stackTrace.isTruncated() || frames.size() > MAX_FRAMES) {
+      folded.append(JfrFrames.TRUNCATED_ROOT);
+    }
     for (int i = n - 1; i >= 0; i--) {
       if (folded.length() > 0) {
         folded.append(';');
@@ -149,6 +162,7 @@ final class JfrStackSummary {
       return;
     }
     Instant now = Instant.now();
+    pacer.reset();
     try {
       for (Map.Entry<StackKey, LongAdder> e : map.entrySet()) {
         StackKey k = e.getKey();
@@ -167,6 +181,7 @@ final class JfrStackSummary {
             .setAttribute(SAMPLE_TYPE, k.sampleType)
             .setAttribute(INTERVAL_MS, intervalMs)
             .emit();
+        pacer.tick();
       }
     } catch (RuntimeException ex) {
       if (!emitErrorReported) {
@@ -179,13 +194,8 @@ final class JfrStackSummary {
     }
   }
 
-  private static String frameName(RecordedFrame frame) {
-    RecordedMethod method = frame.getMethod();
-    if (method == null) {
-      return "unknown";
-    }
-    String type = method.getType() != null ? method.getType().getName() : "unknown";
-    return type + "." + method.getName();
+  private String frameName(RecordedFrame frame) {
+    return JfrFrames.name(frame, frameFormat);
   }
 
   private String threadName(RecordedEvent event) {

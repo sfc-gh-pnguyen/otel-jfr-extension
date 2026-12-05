@@ -44,6 +44,24 @@ import java.util.Map;
  *       - also aggregate samples into folded-stack log records (flame-graph
  *         input) plus a jfr.jvm.execution_sample.count leaf-method counter,
  *         flushed every profile.flush-interval-ms
+ *   otel.instrumentation.jfr.frame-format         (method|line|signature, default method)
+ *       - frame identity in flame-tree / folded-stack output (see JfrFrames)
+ *   otel.instrumentation.jfr.export.max-records-per-second (long, default 1000; 0 = unpaced)
+ *       - pace flame-tree / folded-stack logs and spans so batch queues never drop
+ *   otel.instrumentation.jfr.socket-threshold-ms  (long, default 10)
+ *       - minimum jdk.SocketRead / SocketWrite duration recorded (slow I/O only)
+ *   otel.instrumentation.jfr.event-logs           (boolean, default true)
+ *       - slow JIT compilations (with method) and slow monitor waits/enters
+ *         (with stack trace) as log records
+ *   otel.instrumentation.jfr.lock-event-threshold-ms (long, default 20)
+ *       - minimum monitor wait/enter duration logged with a stack trace
+ *   otel.instrumentation.jfr.lock-event-max-per-second (long, default 50)
+ *   otel.instrumentation.jfr.allocation-sample    (boolean; default on when allocation
+ *       events are off, i.e. level=standard)
+ *       - per-thread allocation from throttled jdk.ObjectAllocationSample (JDK 16+)
+ *   otel.instrumentation.jfr.allocation-sample-throttle (string, default 150/s)
+ *   otel.instrumentation.jfr.jvm-arguments        (boolean, default false)
+ *       - add JVM arguments and flags to jfr.jvm.information, secrets redacted
  * </pre>
  *
  * <p>When {@code profile=true}, profiles are POSTed to (in precedence order):
@@ -83,6 +101,19 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
   static final String PROP_SPAN_MAX_PER_SECOND =
       "otel.instrumentation.jfr.span.max-per-second";
   static final String PROP_STACK_SUMMARY = "otel.instrumentation.jfr.stack-summary";
+  static final String PROP_FRAME_FORMAT = "otel.instrumentation.jfr.frame-format";
+  static final String PROP_EXPORT_MAX_PER_SECOND =
+      "otel.instrumentation.jfr.export.max-records-per-second";
+  static final String PROP_SOCKET_THRESHOLD_MS = "otel.instrumentation.jfr.socket-threshold-ms";
+  static final String PROP_EVENT_LOGS = "otel.instrumentation.jfr.event-logs";
+  static final String PROP_LOCK_EVENT_THRESHOLD_MS =
+      "otel.instrumentation.jfr.lock-event-threshold-ms";
+  static final String PROP_LOCK_EVENT_MAX_PER_SECOND =
+      "otel.instrumentation.jfr.lock-event-max-per-second";
+  static final String PROP_ALLOCATION_SAMPLE = "otel.instrumentation.jfr.allocation-sample";
+  static final String PROP_ALLOCATION_SAMPLE_THROTTLE =
+      "otel.instrumentation.jfr.allocation-sample-throttle";
+  static final String PROP_JVM_ARGUMENTS = "otel.instrumentation.jfr.jvm-arguments";
 
   static final String PROP_OTLP_ENDPOINT = "otel.exporter.otlp.endpoint";
   static final String PROP_OTLP_PROFILES_ENDPOINT = "otel.exporter.otlp.profiles.endpoint";
@@ -137,6 +168,17 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
     final long aggregateWindowMs;
     /** Aggregate mode: emit one all-threads tree per window instead of one per thread. */
     final boolean aggregateMergeThreads;
+    final JfrFrames.Format frameFormat;
+    /** Pace of flame-tree / folded-stack emission; 0 = unpaced. */
+    final long exportMaxPerSecond;
+    final long socketThresholdMs;
+    final boolean eventLogsEnabled;
+    final long lockEventThresholdMs;
+    final long lockEventMaxPerSecond;
+    /** Throttled jdk.ObjectAllocationSample, for allocation per thread without TLAB events. */
+    final boolean allocationSampleEnabled;
+    final String allocationSampleThrottle;
+    final boolean jvmArgumentsEnabled;
 
     JfrSettings(
         boolean executionSampleEnabled,
@@ -162,7 +204,16 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
         boolean aggregateTracesEnabled,
         long aggregateMaxTraceSpans,
         long aggregateWindowMs,
-        boolean aggregateMergeThreads) {
+        boolean aggregateMergeThreads,
+        JfrFrames.Format frameFormat,
+        long exportMaxPerSecond,
+        long socketThresholdMs,
+        boolean eventLogsEnabled,
+        long lockEventThresholdMs,
+        long lockEventMaxPerSecond,
+        boolean allocationSampleEnabled,
+        String allocationSampleThrottle,
+        boolean jvmArgumentsEnabled) {
       this.executionSampleEnabled = executionSampleEnabled;
       this.samplingPeriodMs = samplingPeriodMs;
       this.profileMode = profileMode;
@@ -187,6 +238,15 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
       this.aggregateMaxTraceSpans = aggregateMaxTraceSpans;
       this.aggregateWindowMs = aggregateWindowMs;
       this.aggregateMergeThreads = aggregateMergeThreads;
+      this.frameFormat = frameFormat;
+      this.exportMaxPerSecond = exportMaxPerSecond;
+      this.socketThresholdMs = socketThresholdMs;
+      this.eventLogsEnabled = eventLogsEnabled;
+      this.lockEventThresholdMs = lockEventThresholdMs;
+      this.lockEventMaxPerSecond = lockEventMaxPerSecond;
+      this.allocationSampleEnabled = allocationSampleEnabled;
+      this.allocationSampleThrottle = allocationSampleThrottle;
+      this.jvmArgumentsEnabled = jvmArgumentsEnabled;
     }
   }
 
@@ -202,6 +262,7 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
    * metrics period (ms)  1000     2000      5000      -
    * per-thread metrics    on       on        off     off
    * allocation events     on       off       off     off   (highest-volume family)
+   * allocation sample     -        on        off     off   (throttled, when events off)
    * socket read events    on       on        off     off
    * native samples        on       off       off     off
    * execution samples     on       on        on      off

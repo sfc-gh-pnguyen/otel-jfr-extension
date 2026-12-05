@@ -15,10 +15,13 @@ import jdk.jfr.consumer.RecordedEvent;
  * jdk.InitialSystemProperty}.
  *
  * <p>JFR re-emits both families at every chunk rotation, so each is deduped and
- * logged once per JVM. JVM and java command-line arguments are deliberately
- * NOT emitted: {@code -D} flags routinely carry license keys and OTLP auth
- * headers. For the same reason system properties default off and, when
- * enabled, values of secret-looking keys are redacted.
+ * logged once per JVM. JVM and java command-line arguments are NOT emitted by
+ * default: {@code -D} flags routinely carry license keys and OTLP auth headers.
+ * With {@code otel.instrumentation.jfr.jvm-arguments=true} the JVM arguments
+ * and flags are added, with the value of every {@code -Dkey=value} or
+ * {@code key=value} whose key looks secret replaced by {@code <redacted>}. For
+ * the same reason system properties default off and, when enabled, values of
+ * secret-looking keys are redacted.
  */
 final class JfrJvmInfoMapper {
 
@@ -35,6 +38,12 @@ final class JfrJvmInfoMapper {
       AttributeKey.stringKey("jvm.system_property.key");
   private static final AttributeKey<String> PROP_VALUE =
       AttributeKey.stringKey("jvm.system_property.value");
+  private static final AttributeKey<String> JVM_ARGUMENTS =
+      AttributeKey.stringKey("jvm.arguments");
+  private static final AttributeKey<String> JVM_FLAGS = AttributeKey.stringKey("jvm.flags");
+
+  /** One {@code [-D]key=value} token; group 1 is the key. */
+  private static final Pattern KEY_VALUE = Pattern.compile("^(?:-D)?([^=\\s]+)=.*$");
 
   private static final Pattern SECRET_KEY =
       Pattern.compile(
@@ -42,10 +51,12 @@ final class JfrJvmInfoMapper {
   private static final String REDACTED = "<redacted>";
 
   private final Logger logger;
+  private final boolean includeArguments;
   private volatile boolean jvmInfoEmitted = false;
   private final Set<String> emittedProperties = ConcurrentHashMap.newKeySet();
 
-  JfrJvmInfoMapper(OpenTelemetry openTelemetry) {
+  JfrJvmInfoMapper(OpenTelemetry openTelemetry, boolean includeArguments) {
+    this.includeArguments = includeArguments;
     Logger lg = null;
     try {
       lg = openTelemetry.getLogsBridge().get("com.otel.jfr");
@@ -81,7 +92,46 @@ final class JfrJvmInfoMapper {
     if (event.hasField("pid")) {
       rec.setAttribute(PROCESS_PID, event.getLong("pid"));
     }
+    if (includeArguments) {
+      if (event.hasField("jvmArguments")) {
+        rec.setAttribute(JVM_ARGUMENTS, redactArguments(event.getString("jvmArguments")));
+      }
+      if (event.hasField("jvmFlags")) {
+        rec.setAttribute(JVM_FLAGS, redactArguments(event.getString("jvmFlags")));
+      }
+    }
     rec.emit();
+  }
+
+  /**
+   * Redacts the value of each key=value token whose key looks secret. A value can
+   * contain spaces ({@code headers=Authorization=Bearer <token>}), so after a
+   * redacted token every following token up to the next {@code -option} is
+   * dropped as part of that value.
+   */
+  static String redactArguments(String args) {
+    if (args == null || args.isEmpty()) {
+      return "";
+    }
+    StringBuilder out = new StringBuilder(args.length());
+    boolean inSecretValue = false;
+    for (String token : args.trim().split("\\s+")) {
+      if (inSecretValue && !token.startsWith("-")) {
+        continue;
+      }
+      inSecretValue = false;
+      if (out.length() > 0) {
+        out.append(' ');
+      }
+      java.util.regex.Matcher m = KEY_VALUE.matcher(token);
+      if (m.matches() && SECRET_KEY.matcher(m.group(1)).matches()) {
+        out.append(token, 0, token.indexOf('=') + 1).append(REDACTED);
+        inSecretValue = true;
+      } else {
+        out.append(token);
+      }
+    }
+    return out.toString();
   }
 
   // ---- jdk.InitialSystemProperty ----
