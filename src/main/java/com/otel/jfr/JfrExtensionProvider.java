@@ -62,6 +62,9 @@ import java.util.Map;
  *   otel.instrumentation.jfr.allocation-sample-throttle (string, default 150/s)
  *   otel.instrumentation.jfr.jvm-arguments        (boolean, default false)
  *       - add JVM arguments and flags to jfr.jvm.information, secrets redacted
+ *   otel.instrumentation.jfr.app-packages         (comma-separated package prefixes, default none)
+ *       - jfr.flame.category: frames under these packages are APP, the application's
+ *         dependencies LIB; unset = by class loader (application loaders = APP)
  * </pre>
  *
  * <p>When {@code profile=true}, profiles are POSTed to (in precedence order):
@@ -114,6 +117,7 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
   static final String PROP_ALLOCATION_SAMPLE_THROTTLE =
       "otel.instrumentation.jfr.allocation-sample-throttle";
   static final String PROP_JVM_ARGUMENTS = "otel.instrumentation.jfr.jvm-arguments";
+  static final String PROP_APP_PACKAGES = "otel.instrumentation.jfr.app-packages";
 
   static final String PROP_OTLP_ENDPOINT = "otel.exporter.otlp.endpoint";
   static final String PROP_OTLP_PROFILES_ENDPOINT = "otel.exporter.otlp.profiles.endpoint";
@@ -179,6 +183,8 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
     final boolean allocationSampleEnabled;
     final String allocationSampleThrottle;
     final boolean jvmArgumentsEnabled;
+    /** Package prefixes that make a frame APP in jfr.flame.category; empty = by class loader. */
+    final java.util.List<String> appPackages;
 
     JfrSettings(
         boolean executionSampleEnabled,
@@ -213,7 +219,8 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
         long lockEventMaxPerSecond,
         boolean allocationSampleEnabled,
         String allocationSampleThrottle,
-        boolean jvmArgumentsEnabled) {
+        boolean jvmArgumentsEnabled,
+        java.util.List<String> appPackages) {
       this.executionSampleEnabled = executionSampleEnabled;
       this.samplingPeriodMs = samplingPeriodMs;
       this.profileMode = profileMode;
@@ -247,6 +254,7 @@ public class JfrExtensionProvider implements AutoConfigurationCustomizerProvider
       this.allocationSampleEnabled = allocationSampleEnabled;
       this.allocationSampleThrottle = allocationSampleThrottle;
       this.jvmArgumentsEnabled = jvmArgumentsEnabled;
+      this.appPackages = appPackages;
     }
   }
 

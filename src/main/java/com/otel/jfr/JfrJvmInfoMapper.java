@@ -22,6 +22,11 @@ import jdk.jfr.consumer.RecordedEvent;
  * {@code key=value} whose key looks secret replaced by {@code <redacted>}. For
  * the same reason system properties default off and, when enabled, values of
  * secret-looking keys are redacted.
+ *
+ * <p>Keys alone miss credentials under innocuous keys ({@code
+ * -Dspring.datasource.url=jdbc:postgresql://user:pass@db/app}), so every value
+ * is also redacted by content: URL userinfo, {@code Bearer}/{@code Basic}
+ * credentials, JWTs, well-known token prefixes and long high-entropy strings.
  */
 final class JfrJvmInfoMapper {
 
@@ -49,6 +54,28 @@ final class JfrJvmInfoMapper {
       Pattern.compile(
           "(?i).*(key|token|secret|passw|pwd|credential|auth|header|cookie|session|private).*");
   private static final String REDACTED = "<redacted>";
+
+  /** {@code scheme://user:pass@host}: group 1 keeps {@code scheme://}. */
+  private static final Pattern URL_USERINFO =
+      Pattern.compile("([A-Za-z][A-Za-z0-9+.-]*://)[^/@\\s]+@");
+
+  /** HTTP auth scheme followed by its credential (may be space-separated). */
+  private static final Pattern AUTH_SCHEME =
+      Pattern.compile("(?i)\\b(Bearer|Basic|Token)(\\s+|=|:)[A-Za-z0-9._~+/=-]+");
+
+  /**
+   * Token-like strings: JWTs, well-known provider prefixes (AWS, GitHub, GitLab,
+   * Slack, OpenAI-style {@code sk-}), and runs of 32+ base64/hex characters that
+   * mix letters and digits.
+   */
+  private static final Pattern TOKEN_LIKE =
+      Pattern.compile(
+          "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*"
+              + "|\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b"
+              + "|\\b(?:ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[abposr]|sk)[-_][A-Za-z0-9_-]{16,}"
+              // '/' is excluded so file paths in -javaagent / -Xlog are not hit,
+              // '=' is only allowed as trailing padding so key= is kept.
+              + "|(?=[A-Za-z0-9+_-]*[0-9])(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{32,}={0,2}");
 
   private final Logger logger;
   private final boolean includeArguments;
@@ -131,7 +158,17 @@ final class JfrJvmInfoMapper {
         out.append(token);
       }
     }
-    return out.toString();
+    return redactValue(out.toString());
+  }
+
+  /** Redacts credentials recognisable by content, whatever key they sit under. */
+  static String redactValue(String value) {
+    if (value == null || value.isEmpty()) {
+      return value;
+    }
+    String v = URL_USERINFO.matcher(value).replaceAll("$1" + REDACTED + "@");
+    v = AUTH_SCHEME.matcher(v).replaceAll("$1$2" + REDACTED);
+    return TOKEN_LIKE.matcher(v).replaceAll(REDACTED);
   }
 
   // ---- jdk.InitialSystemProperty ----
@@ -143,7 +180,8 @@ final class JfrJvmInfoMapper {
     if (!emittedProperties.add(key)) {
       return;
     }
-    String value = SECRET_KEY.matcher(key).matches() ? REDACTED : string(event, "value");
+    String value =
+        SECRET_KEY.matcher(key).matches() ? REDACTED : redactValue(string(event, "value"));
     logger
         .logRecordBuilder()
         .setTimestamp(event.getStartTime())

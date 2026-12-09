@@ -97,7 +97,8 @@ final class JfrRecordingManager {
               settings.aggregateWindowMs,
               settings.aggregateMergeThreads,
               settings.frameFormat,
-              settings.exportMaxPerSecond);
+              settings.exportMaxPerSecond,
+              settings.appPackages);
     }
     if (profileMode) {
       profileMapper = new JfrProfileMapper(settings.samplingPeriodMs, resource);

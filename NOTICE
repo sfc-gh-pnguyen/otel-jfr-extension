@@ -1,0 +1,13 @@
+otel-jfr-extension
+Copyright 2026 Snowflake Inc.
+
+This product includes software developed by Snowflake Inc.
+Maintainer: Peter Nguyen <peter.nguyen@snowflake.com>
+
+The distributed jar bundles the following third-party components:
+
+- OpenTelemetry Protocol (opentelemetry-proto) - Apache License 2.0
+  https://github.com/open-telemetry/opentelemetry-proto-java
+- Protocol Buffers (protobuf-java) - BSD 3-Clause License
+  Copyright 2008 Google Inc.
+  https://github.com/protocolbuffers/protobuf/blob/main/LICENSE

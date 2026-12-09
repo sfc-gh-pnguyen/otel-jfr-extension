@@ -95,7 +95,8 @@ public class JfrAgentListener implements AgentListener {
                   && getBoolean(config, JfrExtensionProvider.PROP_ALLOCATION_SAMPLE, true),
               orDefault(
                   getString(config, JfrExtensionProvider.PROP_ALLOCATION_SAMPLE_THROTTLE), "150/s"),
-              getBoolean(config, JfrExtensionProvider.PROP_JVM_ARGUMENTS, false));
+              getBoolean(config, JfrExtensionProvider.PROP_JVM_ARGUMENTS, false),
+              JfrFrames.parsePackages(getString(config, JfrExtensionProvider.PROP_APP_PACKAGES)));
 
       logger.info(
           "otel-jfr-extension: enabled (level="

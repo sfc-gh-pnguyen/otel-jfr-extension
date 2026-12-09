@@ -104,6 +104,18 @@ javac \
   -d "${BUILD_DIR}" \
   $(find src/main/java -name '*.java')
 
+echo "==> Running tests"
+TEST_DIR="build/test-classes"
+rm -rf "${TEST_DIR}"
+mkdir -p "${TEST_DIR}"
+javac \
+  --add-modules jdk.jfr \
+  -Xlint:-options \
+  -classpath "${BUILD_DIR}:${CP}" \
+  -d "${TEST_DIR}" \
+  $(find src/test/java -name '*.java')
+java --add-modules jdk.jfr -cp "${TEST_DIR}:${BUILD_DIR}:${CP}" com.otel.jfr.JfrExtensionTest
+
 echo "==> Unpacking bundled runtime deps into the jar (proto + protobuf)"
 for path in "${BUNDLED_ARTIFACTS[@]}"; do
   jar_name="$(basename "${path}")"

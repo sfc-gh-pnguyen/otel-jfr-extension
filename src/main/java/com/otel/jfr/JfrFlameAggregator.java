@@ -48,6 +48,8 @@ final class JfrFlameAggregator {
   private static final AttributeKey<String> THREAD_NAME = AttributeKey.stringKey("jfr.thread.name");
   private static final AttributeKey<String> SAMPLE_TYPE = AttributeKey.stringKey("jfr.sample.type");
   private static final AttributeKey<String> FRAME = AttributeKey.stringKey("jfr.flame.frame");
+  /** APP / LIB / JDK / OTHER, see {@link JfrFrames.Category}. */
+  private static final AttributeKey<String> CATEGORY = AttributeKey.stringKey("jfr.flame.category");
   private static final AttributeKey<String> PARENT = AttributeKey.stringKey("jfr.flame.parent_frame");
   private static final AttributeKey<String> PATH = AttributeKey.stringKey("jfr.flame.path");
   private static final AttributeKey<Long> DEPTH = AttributeKey.longKey("jfr.flame.depth");
@@ -76,6 +78,7 @@ final class JfrFlameAggregator {
   private final boolean mergeThreads;
   private final ThreadNameNormalizer normalizer;
   private final JfrFrames.Format frameFormat;
+  private final List<String> appPackages;
   /** Paces log/span emission so the SDK batch queues never drop tree nodes. */
   private final JfrExportPacer pacer;
 
@@ -98,7 +101,8 @@ final class JfrFlameAggregator {
       long windowMs,
       boolean mergeThreads,
       JfrFrames.Format frameFormat,
-      long maxRecordsPerSecond) {
+      long maxRecordsPerSecond,
+      List<String> appPackages) {
     Logger lg = null;
     try {
       lg = openTelemetry.getLogsBridge().get("com.otel.jfr");
@@ -119,6 +123,7 @@ final class JfrFlameAggregator {
     this.mergeThreads = mergeThreads;
     this.normalizer = normalizeThreadNames ? new ThreadNameNormalizer() : null;
     this.frameFormat = frameFormat;
+    this.appPackages = appPackages;
     this.pacer = new JfrExportPacer(maxRecordsPerSecond);
   }
 
@@ -147,7 +152,7 @@ final class JfrFlameAggregator {
       // A stack JFR cut at its stack depth has lost its outermost callers; hang it
       // under one synthetic root instead of letting each cut point become a root.
       if (stackTrace.isTruncated() || frames.size() > MAX_FRAMES) {
-        Node truncated = child(node, JfrFrames.TRUNCATED_ROOT, sampleType);
+        Node truncated = child(node, JfrFrames.TRUNCATED_ROOT, sampleType, JfrFrames.Category.OTHER);
         if (truncated != null) {
           node = truncated;
           node.value++;
@@ -155,9 +160,14 @@ final class JfrFlameAggregator {
       }
       // JFR frames are innermost-first; walk outermost -> leaf.
       for (int i = n - 1; i >= 0; i--) {
-        Node child = child(node, frameName(frames.get(i)), sampleType);
+        RecordedFrame frame = frames.get(i);
+        Node child = child(node, frameName(frame), sampleType, null);
         if (child == null) {
           break; // stop descending; counted as self time of the deepest kept node
+        }
+        if (child.category == null) {
+          // Same frame name => same class, so the first frame seen decides.
+          child.category = JfrFrames.category(frame, appPackages);
         }
         child.value++;
         node = child;
@@ -167,13 +177,14 @@ final class JfrFlameAggregator {
   }
 
   /** Existing or new child; null once the per-window node budget is spent. Caller holds lock. */
-  private Node child(Node node, String name, String sampleType) {
+  private Node child(Node node, String name, String sampleType, JfrFrames.Category category) {
     Node child = node.children.get(name);
     if (child == null) {
       if (nodeCount >= MAX_NODES_PER_WINDOW) {
         return null;
       }
       child = new Node(name, node, sampleType);
+      child.category = category;
       node.children.put(name, child);
       nodeCount++;
     }
@@ -248,6 +259,7 @@ final class JfrFlameAggregator {
           .setAttribute(THREAD_NAME, threadRoot.name)
           .setAttribute(SAMPLE_TYPE, threadRoot.sampleType)
           .setAttribute(FRAME, node.name)
+          .setAttribute(CATEGORY, categoryName(node))
           .setAttribute(PARENT, parent)
           .setAttribute(PATH, path)
           .setAttribute(DEPTH, (long) depth)
@@ -308,6 +320,7 @@ final class JfrFlameAggregator {
               .setStartTimestamp(cursor, TimeUnit.NANOSECONDS)
               .setAttribute(CODE_FUNCTION, child.name)
               .setAttribute(FRAME, child.name)
+              .setAttribute(CATEGORY, categoryName(child))
               .setAttribute(VALUE, child.value)
               .setAttribute(SELF, child.self)
               .setAttribute(TOTAL, total)
@@ -354,6 +367,10 @@ final class JfrFlameAggregator {
     return TimeUnit.SECONDS.toNanos(i.getEpochSecond()) + i.getNano();
   }
 
+  private static String categoryName(Node node) {
+    return (node.category != null ? node.category : JfrFrames.Category.OTHER).name();
+  }
+
   private String frameName(RecordedFrame frame) {
     return JfrFrames.name(frame, frameFormat);
   }
@@ -383,6 +400,7 @@ final class JfrFlameAggregator {
     final Map<String, Node> children = new HashMap<>();
     long value;
     long self;
+    JfrFrames.Category category;
 
     Node(String name, Node parent, String sampleType) {
       this.name = name;

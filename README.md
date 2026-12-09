@@ -161,7 +161,8 @@ e.g. `OTEL_INSTRUMENTATION_JFR_ENABLED`).
 | `otel.instrumentation.jfr.aggregate.window-ms` | `0` | Aggregate mode only: how many ms of samples are merged into each emitted tree (e.g. `300000` = 5-minute windows). `0` = one window per `profile.flush-interval-ms`. Does not change the flush cadence of profiles or stack summaries. |
 | `otel.instrumentation.jfr.aggregate.merge-threads` | `false` | Aggregate mode only: emit one `jfr.flame: all threads` trace per window with each thread as a child of the root, instead of one trace per thread. Node logs are unchanged. |
 | `otel.instrumentation.jfr.stack-summary` | `true` | Also aggregate execution samples into folded-stack log records (flame-graph input) and a `jfr.jvm.execution_sample.count` leaf-method counter, flushed every `profile.flush-interval-ms`. |
-| `otel.instrumentation.jfr.frame-format` | `method` | Frame identity in flame nodes and folded stacks: `method` (`Class.method`), `line` (`Class.method:123`, one node per call site) or `signature` (`Class.method(Ljava/lang/String;)V:123`). Finer formats produce more nodes. Profiles always carry the line and, in the function's system name, the signature. |
+| `otel.instrumentation.jfr.frame-format` | `method` | Frame identity in flame nodes and folded stacks: `method` (`Class.method`), `line` (`Class.method:123`, one node per call site) or `signature` (`Class.method(Ljava/lang/String,)V:123`; the descriptor's `;` is written as `,` because `;` separates frames in `jfr.flame.path` and folded stacks). Finer formats produce more nodes. Profiles always carry the line and, in the function's system name, the signature. |
+| `otel.instrumentation.jfr.app-packages` | _(unset)_ | Comma-separated package prefixes, e.g. `com.acme.,org.example.shop.`. Sets `jfr.flame.category` on every flame node (`APP` / `LIB` / `JDK` / `OTHER`). **Unset:** decided by class loader, with no input needed: JDK classes from the boot/platform loader are `JDK`, OpenTelemetry agent and instrumentation code is `LIB`, and everything the application's class loaders loaded (its code and its dependencies) is `APP`. **Set:** only classes under these prefixes are `APP`, and the application's dependencies become `LIB`. |
 | `otel.instrumentation.jfr.export.max-records-per-second` | `1000` | Pace of flame-node / folded-stack log records and merged-trace spans per flush. The SDK batch queues hold 2048 items and drop the rest, which used to leave holes in the flame tree. `0` = unpaced. |
 | `otel.instrumentation.jfr.socket-threshold-ms` | `10` | Minimum `jdk.SocketRead` / `jdk.SocketWrite` duration recorded, so the socket metrics describe slow I/O only. `0` = every call. |
 | `otel.instrumentation.jfr.event-logs` | `true` | Emit slow JIT compilations (`jfr.jvm.jit.compilation`, with the compiled method) and slow monitor waits / contended enters (`jfr.jvm.monitor.wait` / `.enter`, with the stack trace) as log records. |
@@ -169,7 +170,7 @@ e.g. `OTEL_INSTRUMENTATION_JFR_ENABLED`).
 | `otel.instrumentation.jfr.lock-event-max-per-second` | `50` | Cap on monitor log records per second; `0` = no cap. |
 | `otel.instrumentation.jfr.allocation-sample` | *(on for `standard`)* | When the TLAB allocation events are off, record allocation per thread from the throttled `jdk.ObjectAllocationSample` (JDK 16+) into `jfr.jvm.memory.allocation` with `jvm.jfr.allocation.location=sampled`. |
 | `otel.instrumentation.jfr.allocation-sample-throttle` | `150/s` | JFR throttle for `jdk.ObjectAllocationSample`. |
-| `otel.instrumentation.jfr.jvm-arguments` | `false` | Add `jvm.arguments` and `jvm.flags` to the `jfr.jvm.information` record. The value of any `key=value` whose key looks secret (key, token, secret, password, auth, header, ...) is replaced by `<redacted>`, including the rest of a value that contains spaces. |
+| `otel.instrumentation.jfr.jvm-arguments` | `false` | Add `jvm.arguments` and `jvm.flags` to the `jfr.jvm.information` record. The value of any `key=value` whose key looks secret (key, token, secret, password, auth, header, ...) is replaced by `<redacted>`, including the rest of a value that contains spaces. Every value is also redacted by content, whatever its key: URL userinfo (`jdbc:postgresql://<redacted>@db/app`), `Bearer`/`Basic` credentials, JWTs, AWS/GitHub/GitLab/Slack token prefixes and 32+ character letter-and-digit strings. |
 
 > **Stack depth.** JFR keeps 64 frames per stack by default. Deeper stacks
 > (typical in Spring and app servers) lose their outermost callers; flame nodes
@@ -563,3 +564,9 @@ them shadows the agent's own copies and breaks the extension.
   `sampling-period-ms` and set `profiling-enabled=false` if you only want metrics.
 - `jfr.synthetic_duration=true` spans reflect where threads were sampled, not
   measured call latency. Use them for flame/hotspot analysis, not SLA timing.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE) for bundled third-party components.
+
+Maintainer: Peter Nguyen (peter.nguyen@snowflake.com)
