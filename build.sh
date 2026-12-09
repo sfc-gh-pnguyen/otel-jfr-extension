@@ -52,7 +52,9 @@ ARTIFACT_BASE="otel-jfr-extension"
 BUILD_NUMBER_FILE=".build-number"
 
 prev_build="$([[ -f "${BUILD_NUMBER_FILE}" ]] && cat "${BUILD_NUMBER_FILE}" || echo 0)"
-BUILD_NUMBER="$((prev_build + 1))"
+# CI passes BUILD_NUMBER explicitly (e.g. the workflow run number) since it has
+# no persisted .build-number.
+BUILD_NUMBER="${BUILD_NUMBER:-$((prev_build + 1))}"
 FULL_VERSION="${VERSION}.${BUILD_NUMBER}"
 
 OUT_JAR="${ARTIFACT_BASE}-${FULL_VERSION}.jar"

@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build & test (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    # Build inside a pinned JDK container so CI matches a clean, reproducible env.
+    container: eclipse-temurin:${{ matrix.java }}-jdk
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '21']
+    steps:
+      - name: Install build tools
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends unzip curl git ca-certificates
+
+      - uses: actions/checkout@v4
+
+      - name: Cache Maven Central deps
+        uses: actions/cache@v4
+        with:
+          path: libs
+          key: libs-${{ hashFiles('build.sh') }}
+
+      - name: Compute version
+        id: version
+        shell: bash
+        run: |
+          # Tag v1.2.3 -> VERSION=1.2, BUILD_NUMBER=3. Otherwise 0.0.<run_number>.
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/v}"
+            echo "VERSION=${tag%.*}" >> "$GITHUB_ENV"
+            echo "BUILD_NUMBER=${tag##*.}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=0.0" >> "$GITHUB_ENV"
+            echo "BUILD_NUMBER=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build and run tests
+        run: ./build.sh
+
+      - name: Checksums
+        run: sha256sum otel-jfr-extension-*.jar > SHA256SUMS
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: otel-jfr-extension-jdk${{ matrix.java }}
+          path: |
+            otel-jfr-extension-*.jar
+            SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Release the JDK 17 build: it runs on 17+ and is the minimum supported JDK.
+      - uses: actions/download-artifact@v4
+        with:
+          name: otel-jfr-extension-jdk17
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes \
+            otel-jfr-extension-*.jar SHA256SUMS
